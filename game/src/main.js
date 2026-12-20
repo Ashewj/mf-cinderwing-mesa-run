@@ -1,134 +1,176 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Cinderwing: Mesa Run - browser boot, fixed-step flight loop, mission and pause flow.
+import { MISSIONS, MISSION_RING, STEP, FIELD } from './config.js';
+import { createWorld } from './world.js';
+import { createAircraft, stepFlight } from './flight.js';
+import { createInput } from './input.js';
+import { createView, renderGame } from './render.js';
+import { drawHud, drawOverlay } from './hud.js';
 import { stageShot } from './shots.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+const SHOT_MISSIONS = { cover: 'ring', rings: 'ring', canyon: 'canyon', landing: 'ring' };
+const SHOT_SEEDS = { cover: 1, rings: 2, canyon: 3, landing: 4 };
+// Keep in sync with the mission card grid drawn by hud.js.
+const CARD = { x: 95, y: 192, w: 346, h: 276, gap: 26 };
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
-
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+function cardAt(x, y) {
+  if (y < CARD.y || y > CARD.y + CARD.h) return -1;
+  for (let i = 0; i < MISSIONS.length; i++) {
+    const cx = CARD.x + i * (CARD.w + CARD.gap);
+    if (x >= cx && x <= cx + CARD.w) return i;
   }
+  return -1;
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
+function resetView(view) {
+  if (!view) return;
+  if (Array.isArray(view.particles)) view.particles.length = 0;
+  if (view.camera) view.camera.init = false;
+  view.scene = null;
+  view.worldRef = null;
+  view.clouds = null;
+  view.lastT = null;
+  view.bolt = null;
+  view.flash = 0;
+  view.shake = 0;
+  if (view.timers) view.timers.crash = view.timers.dust = view.timers.damage = 0;
 }
 
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
+function boot() {
+  const canvas = document.getElementById('game');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  if (canvas.width !== FIELD.width) canvas.width = FIELD.width;
+  if (canvas.height !== FIELD.height) canvas.height = FIELD.height;
 
-function runGame() {
+  const params = new URLSearchParams(window.location.search);
+  const requestedShot = params.get('shot') || '';
+  const shot = Object.prototype.hasOwnProperty.call(SHOT_MISSIONS, requestedShot) ? requestedShot : '';
+  const seedRaw = parseInt(params.get('seed'), 10);
+  const seedParam = Number.isFinite(seedRaw) ? seedRaw : null;
+  let mission = MISSION_RING;
+  if (shot && SHOT_MISSIONS[shot] === 'canyon') {
+    mission = MISSIONS.find(m => m.id === 'canyon') || mission;
+  }
+  const seed = seedParam != null ? seedParam : (shot ? SHOT_SEEDS[shot] : mission.seed);
+  const world = createWorld(mission.id, seed);
+  const aircraft = createAircraft(world, mission.id);
+  const view = createView();
   const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
+  const game = {
+    world, aircraft, mission, missionId: mission.id, seed, shot,
+    phase: 'menu', time: 0, selectedMission: 0, shotMode: false,
+  };
 
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
+  if (shot) {
+    stageShot(shot, game, view);
+    game.shotMode = true;
+    game.phase = 'flying';
   }
 
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
+  function renderNow() {
+    ctx.clearRect(0, 0, FIELD.width, FIELD.height);
+    renderGame(ctx, game, view);
+    drawHud(ctx, game, view);
+    drawOverlay(ctx, game, view);
   }
 
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
+  function startMission(index) {
+    const idx = Math.max(0, Math.min(MISSIONS.length - 1, index | 0));
+    const m = MISSIONS[idx];
+    const w = createWorld(m.id, m.seed);
+    const ac = createAircraft(w, m.id);
+    game.world = w;
+    game.aircraft = ac;
+    game.mission = m;
+    game.missionId = m.id;
+    game.seed = m.seed;
+    game.shot = '';
+    game.shotMode = false;
+    game.phase = 'flying';
+    game.selectedMission = idx;
+    game.time = 0;
+    resetView(view);
   }
 
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
+  function syncPhase() {
+    const ac = game.aircraft;
+    if (ac.crashed) game.phase = 'crashed';
+    else if (ac.missionComplete) game.phase = 'complete';
+    else if (ac.landedEarly) game.phase = 'landedEarly';
   }
 
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
+  let navHeld = false;
+  function handleMeta() {
+    if (game.phase === 'menu') {
+      const keys = input.keys;
+      const left = !!(keys && keys.has('ArrowLeft'));
+      const right = !!(keys && keys.has('ArrowRight'));
+      if (left || right) {
+        if (!navHeld) {
+          const n = MISSIONS.length;
+          game.selectedMission = (game.selectedMission + (right ? 1 : n - 1)) % n;
+          navHeld = true;
+        }
+      } else {
+        navHeld = false;
+      }
+      if (input.missionPressed) { startMission(input.missionIndex); return; }
+      if (input.enterPressed) { startMission(game.selectedMission); return; }
+      for (const c of input.consumeClicks()) {
+        const idx = cardAt(c.x, c.y);
+        if (idx >= 0) { startMission(idx); return; }
+      }
       return;
     }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
+    if (game.phase === 'flying') {
+      if (input.missionPressed) { startMission(input.missionIndex); return; }
+      if (input.restartPressed) { startMission(game.selectedMission); return; }
+      if (input.pausePressed) { game.phase = 'paused'; return; }
+      return;
+    }
+    if (game.phase === 'paused') {
+      if (input.missionPressed) { startMission(input.missionIndex); return; }
+      if (input.restartPressed) { startMission(game.selectedMission); return; }
+      if (input.pausePressed) game.phase = 'flying';
+      return;
+    }
+    // complete / crashed / landedEarly
+    if (input.missionPressed) { startMission(input.missionIndex); return; }
+    if (input.restartPressed) { startMission(game.selectedMission); }
   }
 
+  let acc = 0;
   function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+    if (!game.shotMode) {
+      handleMeta();
+      if (game.phase === 'flying') {
+        acc = Math.min(acc + dt, 0.1);
+        let steps = 0;
+        while (acc >= STEP && steps < 4 && game.phase === 'flying') {
+          stepFlight(game.aircraft, input, game.world, STEP);
+          game.time += STEP;
+          acc -= STEP;
+          steps++;
+          syncPhase();
+        }
+        if (acc >= STEP) acc = 0;
+      } else {
+        acc = 0;
       }
     } else {
-      accumulator = 0;
+      acc = 0;
     }
-    renderer.draw(world.state, screen, best);
+    input.endFrame();
+    renderNow();
+    window.requestAnimationFrame(frame);
   }
 
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Block Dodger. Press Space or click to start.');
-  requestAnimationFrame(frame);
+  renderNow();
+  let last = performance.now();
+  window.requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+if (typeof document !== 'undefined') boot();

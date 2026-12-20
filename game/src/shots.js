@@ -1,79 +1,107 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Cinderwing: Mesa Run - deterministic staged frames built from real simulation steps.
+import { MISSIONS, STEP, RUN } from './config.js';
+import { createWorld } from './world.js';
+import { createAircraft, stepFlight, autopilotAssist } from './flight.js';
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
+const SHOT_SPECS = {
+  cover: { missionId: 'ring', seed: 1 },
+  rings: { missionId: 'ring', seed: 2 },
+  canyon: { missionId: 'canyon', seed: 3 },
+  landing: { missionId: 'ring', seed: 4 },
+};
 
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
-    }
-  }
-  return Infinity;
+const STEPS = 52;
+
+function setProgress(world, ac, mission, passed, damage, elapsed, fuel) {
+  const total = world.rings.length;
+  for (let i = 0; i < total; i++) world.rings[i].passed = i < passed;
+  ac.ringsPassed = Math.min(passed, total);
+  ac.nextRing = Math.min(passed, total);
+  ac.damage = damage;
+  ac.score = passed * RUN.scoreRing - damage * RUN.scoreDamagePenalty;
+  ac.fuel = fuel;
+  ac.time = elapsed;
+  ac.raceTime = mission.raceTime + passed * mission.ringTimeBonus - elapsed;
+  ac.lastGustSlot = -1;
+  ac.lastLightningSlot = -1;
+  ac.timeUp = false;
 }
 
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
+function runSteps(ac, world, steps, targetX, targetZ, targetAlt) {
+  for (let i = 0; i < steps; i++) {
+    const input = autopilotAssist(ac, world, targetX, targetZ, targetAlt);
+    stepFlight(ac, input, world, STEP);
+    if (ac.crashed || ac.landed) break;
   }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
-    }
-  }
-  return best;
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+function resetView(view) {
+  if (!view) return;
+  if (view.camera) view.camera.init = false;
+  if (Array.isArray(view.particles)) view.particles.length = 0;
+  view.lastT = null;
+  view.flash = 0;
+  view.shake = 0;
+  view.bolt = null;
+}
+
+export function stageShot(name, game, view) {
+  const spec = SHOT_SPECS[name];
+  if (!spec || !game) return false;
+  const mission = MISSIONS.find(m => m.id === spec.missionId) || MISSIONS[0];
+  const world = createWorld(mission.id, spec.seed);
+  const ac = createAircraft(world, mission.id);
+  ac.onGround = false;
+
+  game.world = world;
+  game.aircraft = ac;
+  game.mission = mission;
+  game.missionId = mission.id;
+  game.seed = spec.seed;
+  game.shot = name;
+  game.selectedMission = Math.max(0, MISSIONS.indexOf(mission));
+  game.shotMode = true;
+  game.phase = 'flying';
+  game.time = 0;
+
+  const pos = ac.pos;
+  let tx = 0, tz = 0, alt = 50;
+
+  if (name === 'cover') {
+    // South-east of the strip looking north-west past ring 0: runway, tower and framing mesas in view.
+    pos.x = 180; pos.y = 55.5; pos.z = 540;
+    ac.yaw = -0.76; ac.pitch = 0.01; ac.roll = -0.04;
+    ac.speed = 55.8; ac.throttle = 0.5; ac.verticalSpeed = 0.4; ac.gearDown = false;
+    setProgress(world, ac, mission, 0, 0, 0, 86.2);
+    tx = pos.x - 210; tz = pos.z - 250; alt = 56.4;
+  } else if (name === 'rings') {
+    // Mid-circuit turn toward the fourth ring; the fifth waits beyond it.
+    pos.x = -86; pos.y = 163; pos.z = -386;
+    ac.yaw = 0.33; ac.pitch = 0.04; ac.roll = 0.28;
+    ac.speed = 55.5; ac.throttle = 0.62; ac.verticalSpeed = 1.0; ac.gearDown = false;
+    setProgress(world, ac, mission, 3, 4, 19, 75.4);
+    tx = world.rings[3].x; tz = world.rings[3].z; alt = 172;
+  } else if (name === 'canyon') {
+    // Inside the slot, turning back south toward the third beacon framed in the gap.
+    pos.x = -28; pos.y = 39.2; pos.z = -900;
+    ac.yaw = Math.PI - 0.027; ac.pitch = 0.01; ac.roll = 0;
+    ac.speed = 47.5; ac.throttle = 0.38; ac.verticalSpeed = 0; ac.gearDown = false;
+    setProgress(world, ac, mission, 2, 8, 22, 64.8);
+    tx = world.rings[2].x; tz = world.rings[2].z; alt = 40;
+  } else if (name === 'landing') {
+    // Final approach from the south threshold, gear down, all rings cleared.
+    pos.x = 0; pos.y = 51.5; pos.z = 840;
+    ac.yaw = 0; ac.pitch = 0.018; ac.roll = 0;
+    ac.speed = 42.4; ac.throttle = 0.34; ac.verticalSpeed = 0.8; ac.gearDown = true;
+    setProgress(world, ac, mission, 8, 0, 52, 31.6);
+    tx = 0; tz = pos.z - 520; alt = 53.4;
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
-  }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+
+  runSteps(ac, world, STEPS, tx, tz, alt);
+
+  // Keep only the real post-step state; phase stays flying for the staged frame.
+  game.phase = 'flying';
+  game.time = ac.time;
+  resetView(view);
+  return true;
 }

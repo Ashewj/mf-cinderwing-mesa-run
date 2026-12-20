@@ -1,61 +1,224 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x720 logical area;
-// the renderer scales it to the window, so no rule below depends on the screen size.
+// Cinderwing: Mesa Run - tuning data for all missions (pure data, no DOM).
 
-export const FIELD = { width: 1280, height: 720, groundY: 664 };
-
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
+export const ENTRY_TITLE = 'Cinderwing: Mesa Run';
+export const FIELD = { width: 1280, height: 720 };
 export const STEP = 1 / 60;
 
-export const PLAYER = {
-  width: 72,
-  height: 24,
-  speed: 560,
-  invulnerable: 1.5,
+export const UNITS = {
+  knotsToMps: 0.514444,
+  mpsToKnots: 1 / 0.514444,
+  feetToMeters: 0.3048,
+  metersToFeet: 1 / 0.3048,
 };
 
-export const LIVES = 3;
-
-export const BLOCK = {
-  minWidth: 40,
-  maxWidth: 110,
-  height: 36,
-  speed: 240,
-  speedPerLevel: 30,
-  speedJitter: 90,
-  interval: 0.55,
-  intervalScale: 0.88,
-  minInterval: 0.14,
-  dodgePoints: 1,
+export const RUN = {
+  stallSpeedKt: 42,
+  maxSafeSpeedKt: 220,
+  overspeedKt: 230,
+  landingMaxSpeedKt: 85,
+  thrustAccel: 14,
+  idleDrag: 0.6,
+  dragCoeff: 0.0016,
+  gravity: 9.81,
+  liftFactor: 0.55,
+  rollRate: 1.9,
+  pitchRate: 1.3,
+  yawRate: 0.9,
+  fuelBurnBase: 0.55,
+  fuelBurnThrottle: 1.5,
+  overspeedDamagePerSec: 9,
+  raceClockStart: 0,
+  ringTimeBonus: 4,
+  scoreRing: 100,
+  scoreLandingBonus: 500,
+  scoreDamagePenalty: 2,
+  landingMaxRollDeg: 12,
+  landingMaxHeadingDeg: 15,
+  landingMaxDescent: 6,
 };
 
-export const COIN = {
-  size: 24,
-  speed: 190,
-  speedPerLevel: 14,
-  interval: 1.4,
-  intervalJitter: 0.8,
-  points: 10,
+export const WORLD = {
+  bounds: { minX: -2600, maxX: 2600, minZ: -3400, maxZ: 2200, minY: 12, maxY: 900 },
+  groundY: 0,
+  runwayClear: { minX: -110, maxX: 110, minZ: -640, maxZ: 700 },
 };
 
-/** Seconds of play per level, and the last level: speeds and spawn rates stop growing there. */
-export const LEVEL = { seconds: 12, max: 12 };
-
-/** How many falling things can exist at once; the pool is allocated once, at boot. */
-export const POOL_SIZE = 64;
-
-export const PALETTE = {
-  backdrop: '#11141b',
-  sky: '#1b1f2a',
-  ground: '#2a3040',
-  player: '#4fc3f7',
-  block: '#e5534b',
-  coin: '#f2c94c',
-  panel: '#252b38',
-  text: '#eef1f5',
-  muted: '#8b93a3',
+export const RUNWAY = {
+  length: 1000,
+  width: 40,
+  heading: 0,
+  halfLength: 500,
+  halfWidth: 20,
+  southThresholdZ: 500,
+  northThresholdZ: -500,
+  start: { x: 0, y: 2.2, z: 430, heading: 0, speedKt: 0 },
+  thresholdDepth: 24,
+  thresholdStripes: 6,
+  centerlineDash: { length: 24, gap: 20, width: 0.9 },
+  edgeLightSpacing: 50,
+  edgeLightRadius: 0.6,
+  numbers: [
+    { text: '18', x: -9, z: 460, yaw: Math.PI },
+    { text: '36', x: 9, z: -460, yaw: 0 },
+  ],
+  papi: [
+    { x: -27, z: 330, y: 1.2, glideDeg: 3 },
+    { x: -27, z: 342, y: 1.2, glideDeg: 3 },
+    { x: -27, z: 354, y: 1.2, glideDeg: 3 },
+    { x: -27, z: 366, y: 1.2, glideDeg: 3 },
+  ],
+  tower: { x: 62, z: -380, baseW: 8, baseH: 20, cabW: 13, cabH: 7, mastH: 11 },
+  windsock: { x: 52, z: 410, poleH: 9, length: 5.5 },
 };
 
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+const dayPalette = {
+  skyTop: '#2f7ec4',
+  skyMid: '#6fb3e0',
+  skyHorizon: '#d9eefb',
+  sun: '#fff6d6',
+  sunGlow: '#ffe9a8',
+  haze: '#e7f2f7',
+  cloud: '#ffffff',
+  cloudShade: '#c3d7e4',
+  rockTop: '#cf6f42',
+  rockMid: '#ab502d',
+  rockLow: '#733421',
+  rockStrata: ['#c06037', '#dc8651', '#924320', '#e3a36c'],
+  sand: '#e8c894',
+  sandDark: '#c9a067',
+  runway: '#4a4a4e',
+  runwayEdge: '#d8d8d2',
+  marking: '#f2f2ee',
+  centerline: '#ffffff',
+  papi: ['#ff3b30', '#ffffff'],
+  ring: '#ffcf3f',
+  ringGlow: '#ffe89a',
+  ringNext: '#4df2ff',
+  hudCyan: '#5fe8ff',
+  hudAmber: '#ffc24d',
+  hudDanger: '#ff5a4d',
+  hudOk: '#6bff9c',
+  aircraft: '#d9dee6',
+  aircraftAccent: '#c8382f',
+  cockpit: '#20303c',
+  prop: '#22262b',
+  smoke: '#b9c2c8',
+  beacon: '#ff2d2d',
+  tower: '#9aa3a8',
+  towerCab: '#3f5763',
+  windsock: '#ff8a2b',
+  beaconLight: '#ffd24a',
+  propDisc: '#cfd8de',
+};
 
-/** Where the best score is kept between visits (this browser only). */
-export const BEST_KEY = 'block-dodger.best';
+export const COLORS = {
+  ...dayPalette,
+  dusk: {
+    ...dayPalette,
+    skyTop: '#1d1b33',
+    skyMid: '#4a3550',
+    skyHorizon: '#a97a55',
+    sun: '#ffd9a0',
+    sunGlow: '#c9784a',
+    haze: '#8a6a55',
+    cloud: '#6a5560',
+    cloudShade: '#3f3344',
+    rockTop: '#8a5c3c',
+    rockMid: '#6b4128',
+    rockLow: '#3a241a',
+    rockStrata: ['#7d5031', '#96613c', '#5c3a24', '#a9744a'],
+    sand: '#a8865c',
+    sandDark: '#7d603f',
+    runway: '#33313a',
+    runwayEdge: '#a9a091',
+    marking: '#d6cdbb',
+    centerline: '#e8e0cf',
+    ring: '#ffb43f',
+    ringGlow: '#ffcf7a',
+    ringNext: '#6be3ff',
+    aircraft: '#b9b3ae',
+    aircraftAccent: '#a02a24',
+    tower: '#6d6a6f',
+    towerCab: '#2f3a42',
+    windsock: '#e2701f',
+    smoke: '#8e8a86',
+    propDisc: '#a8a29c',
+  },
+};
+
+export const MISSION_RING = {
+  id: 'ring',
+  name: 'Mesa Ring Run',
+  tagline: 'Thread the stone arches before the clock runs dry.',
+  objective: 'Fly through all 8 rings and land back on the mesa strip.',
+  seed: 1337,
+  minDistanceM: 900,
+  fuelStart: 100,
+  raceTime: 95,
+  ringTimeBonus: 4,
+  ringRadius: 22,
+  weather: { windX: 2.5, windZ: -1.5, gust: 1.2, visibility: 9000, lightning: 0, dust: 0.05 },
+  palette: 'day',
+  ringsHint: [
+    { x: 0, y: 70, z: 180 },
+    { x: 140, y: 110, z: -60 },
+    { x: -120, y: 150, z: -300 },
+    { x: 60, y: 200, z: -620 },
+    { x: 320, y: 170, z: -900 },
+    { x: 180, y: 120, z: -1240 },
+    { x: -260, y: 90, z: -1480 },
+    { x: -60, y: 60, z: -1180 },
+  ],
+};
+
+export const MISSION_CANYON = {
+  id: 'canyon',
+  name: 'Canyon Courier',
+  tagline: 'Low-level beacons down the slot, gusts on the ridge.',
+  objective: 'Skim the canyon beacons and recover at the mesa strip.',
+  seed: 24601,
+  minDistanceM: 1100,
+  fuelStart: 86,
+  raceTime: 88,
+  ringTimeBonus: 3.5,
+  ringRadius: 20,
+  weather: { windX: 7.5, windZ: 3, gust: 5.5, visibility: 7000, lightning: 0, dust: 0.18 },
+  palette: 'day',
+  ringsHint: [
+    { x: -40, y: 38, z: 140 },
+    { x: 210, y: 46, z: -140 },
+    { x: 120, y: 52, z: -420 },
+    { x: -180, y: 44, z: -700 },
+    { x: -300, y: 58, z: -1000 },
+    { x: -80, y: 40, z: -1300 },
+    { x: 260, y: 62, z: -1560 },
+    { x: 120, y: 70, z: -1200 },
+  ],
+};
+
+export const MISSION_STORM = {
+  id: 'storm',
+  name: 'Storm Front',
+  tagline: 'Dust-storm evac at dusk, lightning in the walls.',
+  objective: 'Evacuate through the storm rings and put down on the strip.',
+  seed: 90210,
+  minDistanceM: 1300,
+  fuelStart: 78,
+  raceTime: 82,
+  ringTimeBonus: 3,
+  ringRadius: 24,
+  weather: { windX: 11, windZ: -8, gust: 8, visibility: 2600, lightning: 0.6, dust: 0.75 },
+  palette: 'dusk',
+  ringsHint: [
+    { x: 60, y: 90, z: 200 },
+    { x: -160, y: 130, z: -80 },
+    { x: 240, y: 160, z: -360 },
+    { x: 80, y: 190, z: -700 },
+    { x: -320, y: 150, z: -980 },
+    { x: -140, y: 110, z: -1320 },
+    { x: 200, y: 80, z: -1600 },
+    { x: 0, y: 65, z: -1150 },
+  ],
+};
+
+export const MISSIONS = [MISSION_RING, MISSION_CANYON, MISSION_STORM];
